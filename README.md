@@ -1,208 +1,74 @@
-# Hybrid Movie Recommendation Engine
+# Five film recommenders, judged by the same rules
 
-**Five recommenders, one evaluation protocol, and a popularity baseline that beats
-matrix factorisation.**
+"Because you watched..." Every site does it. This project builds five recommenders and compares them.
 
-Recommender comparisons are usually not comparisons. Each model gets evaluated
-against its own candidate set, with its own negative sampling, and the resulting
-numbers cannot be put in the same table. This project fixes the protocol first and
-then compares: collaborative filtering, a content model, and a two-tower neural
-retriever, all ranked against the *same* held-out items and the *same* sampled
-negatives.
+**The surprise: textbook matrix factorisation loses to simply recommending whatever is popular.** That result is the point of the project, and the only reason I could see it is that the comparison was set up properly first.
 
-```
-$ make pipeline
+## Why most comparisons aren't comparisons
 
-  dataset    ml-latest-small, core-filtered
-             65,888 ratings, 566 users, 1,286 items
+Each model is usually tested against its own set of candidates, so the numbers can't go in one table. Here, every model ranks **the same films for the same people**.
 
-  Model            NDCG@10  Precision@10  Recall@10   MAP@10
-  ---------------------------------------------------------------
-  MostPopular       0.0517       0.0108     0.1080    0.0349
-  SVD               0.0469       0.0113     0.1133    0.0274
-  NMF               0.0519       0.0106     0.1062    0.0355
-  Content           0.0931       0.0198     0.1982    0.0614
-  TwoTower          0.2361       0.0455     0.4549    0.1702
+The rules, decided once:
 
-  TwoTower lift over SVD
-    NDCG@10        +403.3%
-    Precision@10   +301.6%
-    MAP@10         +521.8%
+- **Split by time, not at random.** Each person's most recent film they liked is the question, the one before is for tuning. Predicting someone's past from their future is cheating, and every real recommender predicts forwards.
+- **A rating of 4 or more counts as "liked".**
+- **Each hidden film is hidden among 100 films the person never saw.** The model has to rank the real one first.
 
-  TwoTower vs MostPopular floor:  0.2361 vs 0.0517  ->  PASS
-```
+## The five, and the floor
 
-**Read the top of that table before the bottom.** SVD scores 0.0469 on NDCG@10
-and MostPopular scores 0.0517. Textbook matrix factorisation loses to
-recommending whatever is popular. NMF ties it. Only the content model and the
-two-tower clear the floor meaningfully.
+| Model | Score (NDCG@10) |
+|---|---|
+| Recommend whatever is popular | 0.0517 |
+| SVD, classic matrix factorisation | 0.0469 |
+| NMF, a cousin of it | 0.0519 |
+| By content: genres and tags | 0.0931 |
+| Two-tower neural network | **0.2361** |
 
-That is why the popularity baseline is in the table at all. It is the check that
-stops a recommender project from reporting a real-looking number for a model that
-has learned nothing a `ORDER BY count DESC` could not.
+**Read the top of that table before the bottom.** The popularity line is there as a floor. It's the check that stops a project from reporting a real-looking number for a model that learned nothing you couldn't get with "sort by number of ratings".
 
----
+The score, **NDCG@10**, asks whether the right film is in the top ten and how near the top it is.
 
-## Why this is interesting
+## How the winner works
 
-**The evaluation protocol is the load-bearing part.** Per-user temporal
-leave-one-out: each user's most recent positive, meaning a rating of 4.0 or
-above, is the test item, and the second-most-recent is validation. Each held-out
-positive is ranked against 100 sampled unseen negatives, and every model scores
-the identical candidate set. That is what makes "two-tower beats SVD by 403%" an
-honest statement rather than an artifact of different candidate pools.
+The **two-tower** model has two halves. One turns a person into a list of numbers, the other does the same for a film. They're trained so that a person and a film they liked end up close together. Recommending is then just looking for the nearest films.
 
-**Temporal, not random, splitting.** Holding out a random interaction lets a model
-see a user's later behaviour while predicting their earlier behaviour. Every
-production recommender predicts forward in time, so the evaluation should too.
+Its film half also reads genres, tags and the year. That matters for the **cold start**: a film nobody has rated yet still gets a position from its description alone. For a brand new *person*, the service falls back to the content model.
 
-**The bias in sampled negatives is named, not hidden.** Sampled-negative metrics
-are known to be biased relative to full-catalogue ranking (Krichene and Rendle,
-KDD 2020). `n_eval_negatives` is a config knob: raise it, or evaluate against the
-full catalogue, for the unbiased and much slower number.
-
-**Cold start is handled architecturally, not patched on.** The two-tower item
-tower consumes content features, so an unseen item gets an embedding from its
-metadata alone. For an unseen *user*, the API falls back to the content
-recommender, averaging the profile of their liked items and cosine-ranking the
-catalogue.
-
----
-
-## Architecture
-
-```
-   MovieLens (ml-latest-small default, ml-25m via RECSYS_DATASET=full)
-        |
-        v
-   src/data/prepare.py      download -> core filter -> temporal LOO split
-        |                   min_user_interactions, min_item_interactions
-        |                   -> data/processed/{ratings,movies}.parquet, splits.npz
-        v
-   +--------------------+-------------------------+
-   |                    |                         |
-   v                    v                         v
- src/models/cf.py   src/models/content.py   src/models/two_tower.py
- Surprise SVD+NMF   genre/tag TF-IDF        id tower + content tower
-                    + year, cold-start      triplet OR in-batch InfoNCE
-   |                    |                         |
-   |                    |                  src/train_two_tower.py
-   |                    |                  negative sampling, per-epoch
-   |                    |                  ranking eval, best-checkpoint
-   +--------------------+-------------------------+
-                        |
-                        v
-   src/eval/metrics.py  NDCG@K, P@K, R@K, MAP@K
-   src/eval/runner.py   one candidate set, every model
-                        |
-                        v
-   src/benchmark.py     the table above, plus the MostPopular floor check
-                        |
-                        v
-   src/api/main.py      /recommend/{user}, /recommend/coldstart, Redis cache
-```
-
-## Quickstart
+## Try it yourself
 
 ```bash
+git clone https://github.com/ralegionc/movie-recsys
+cd movie-recsys
 pip install -r requirements.txt
-make pipeline        # data -> features -> train -> benchmark
-make api             # serve on :8000
+make pipeline
 ```
 
-Start Redis first if you want caching. The API degrades gracefully without it.
+This downloads the MovieLens data, trains everything and prints the table. Then `make api` serves it, and you can ask for recommendations:
 
 ```bash
 curl localhost:8000/recommend/3?k=10
-
-curl -X POST localhost:8000/recommend/coldstart \
-  -H 'content-type: application/json' \
-  -d '{"liked_item_idx": [0, 15, 42], "k": 10}'
 ```
 
-Individual stages: `make data`, `make features`, `make train`, `make bench`.
+## What it can't tell you
 
-## Components
+- **The dataset is small,** about 66,000 ratings. Matrix factorisation needs more to show what it can do, so the honest reading is that this data can't tell good from bad there, not that the method is bad.
+- **The gap would narrow on a larger catalogue.**
+- **The absolute numbers are inflated** by the 100 candidates. Ranking against the whole catalogue gives lower, and more comparable, values. The order within the table is trustworthy because everyone faced the same candidates.
+- **Treating 4 stars as "liked"** throws information away.
 
-| Component | File | Notes |
-|---|---|---|
-| Data pipeline | `src/data/prepare.py` | Download, core filter, temporal leave-one-out |
-| CF baselines | `src/models/cf.py` | Surprise SVD and NMF |
-| Content model | `src/models/content.py` | Genre and tag TF-IDF plus year; cold-start capable |
-| Two-tower | `src/models/two_tower.py` | Id and content towers, triplet and in-batch InfoNCE |
-| Trainer | `src/train_two_tower.py` | Negative sampling, per-epoch ranking eval, best checkpoint |
-| Eval harness | `src/eval/metrics.py`, `src/eval/runner.py` | NDCG, P, R, MAP at K on shared negatives |
-| Benchmark | `src/benchmark.py` | One table, all models, floor check |
-| Ablation | `src/ablation.py` | Id-only versus id-plus-content towers |
-| Serving | `src/api/main.py` | FastAPI, Redis cache, cold-start endpoint |
+## Finding your way around the code
 
-## Two losses
+| File | What it does |
+|---|---|
+| `src/data/prepare.py` | Downloads and splits by time |
+| `src/models/cf.py` | The two classic models |
+| `src/models/content.py` | Genres and tags |
+| `src/models/two_tower.py` | The neural network |
+| `src/eval/runner.py` | One candidate set for everybody |
+| `src/benchmark.py` | The table and the floor check |
 
-`config.loss = "contrastive"` uses in-batch InfoNCE, where every other item in the
-batch is an implicit negative. Efficient, and the stronger default.
+Start with `eval/runner.py`, because the rules are the part that makes the rest mean anything.
 
-`"triplet"` uses margin ranking with uniformly sampled negatives.
+## Want the details?
 
-## Scale reality on CPU
-
-`ml-latest-small`, roughly 100k ratings, is the default for fast iteration. After
-core filtering it is 566 users and 1,286 items, which is small enough that every
-number in the table above should be read with that in mind.
-
-`RECSYS_DATASET=full` switches to ml-25m. Surprise holds the whole trainset in
-memory and trains with SGD, which is comfortable to ml-10m and slow at 25m on
-CPU. `subsample_frac` around 0.2 to 0.3 gives a same-day pass; expect an overnight
-run for full-scale headline numbers.
-
-For a fast full-25m CF number, `implicit` (ALS) or `LightFM` are BLAS-backed and
-finish in minutes. They make a reasonable appendix, but the named baselines here
-are the Surprise ones.
-
-## Config
-
-Everything is in `src/config.py`, with `RECSYS_DATASET` and `REDIS_URL` overridable
-by environment. Key knobs: `embedding_dim`, `loss`, `epochs`, `batch_size`,
-`n_eval_negatives`, `positive_threshold`, `min_user_interactions`,
-`min_item_interactions`, `subsample_frac`.
-
-## Limitations
-
-**566 users is not a benchmark.** The two-tower's four-fold lift is real on this
-split and should not be quoted as a general result. Small-catalogue ranking with
-100 sampled negatives is an easier problem than production retrieval, and the gap
-between neural and classical methods typically narrows as the catalogue grows.
-
-**SVD underperforming MostPopular is partly a data-size artifact.** Matrix
-factorisation needs interaction density that 65,888 ratings across 1,286 items
-does not provide. The honest reading is that this dataset cannot distinguish good
-CF from bad CF, not that CF is bad.
-
-**Sampled negatives inflate all absolute numbers.** Relative ordering within the
-table is trustworthy because the candidate set is shared. The absolute NDCG values
-are not comparable to papers that rank against the full catalogue.
-
-**Implicit-feedback framing on explicit ratings.** Treating a rating of 4.0 or
-above as a positive discards information and imports the biases of the
-implicit-feedback setting onto data that did not have them.
-
-## Roadmap
-
-- Full ml-25m run with full-catalogue evaluation, to produce numbers quotable
-  without the sampled-negative caveat
-- Sequential model, since temporal splitting is already in place and a
-  session-aware architecture is the natural next baseline
-- Popularity-debiased sampling of evaluation negatives
-- Report the id-only versus id-plus-content ablation in the main table, since
-  `src/ablation.py` computes it and it is the clearest evidence for the hybrid
-  design
-
-## Data
-
-MovieLens, GroupLens Research. `ml-latest-small` by default, `ml-25m` optional.
-
-Krichene and Rendle, "On Sampled Metrics for Item Recommendation", KDD 2020, for
-the sampled-negative bias.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+The [technical write-up](docs/TECHNICAL.md) explains both training losses and the serving setup.
