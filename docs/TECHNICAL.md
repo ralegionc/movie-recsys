@@ -2,8 +2,8 @@
 
 For a plain-language introduction, start with the [README](../README.md).
 
-**Five recommenders, one evaluation protocol, and a popularity baseline that beats
-matrix factorisation.**
+**Five recommenders, one evaluation protocol, and a popularity baseline that
+matrix factorisation does not beat.**
 
 Recommender comparisons are usually not comparisons. Each model gets evaluated
 against its own candidate set, with its own negative sampling, and the resulting
@@ -34,10 +34,28 @@ $ make pipeline
   TwoTower vs MostPopular floor:  0.2361 vs 0.0517  ->  PASS
 ```
 
-**Read the top of that table before the bottom.** SVD scores 0.0469 on NDCG@10
-and MostPopular scores 0.0517. Textbook matrix factorisation loses to
-recommending whatever is popular. NMF ties it. Only the content model and the
-two-tower clear the floor meaningfully.
+**Read the top of that table before the bottom.** Ranking the 101 candidates at
+random scores 0.0450 on NDCG@10. The standard error over 565 test users is 0.006
+for SVD and 0.007 for MostPopular and NMF, so none of the three can be told apart
+from random, or from each other. Only the content model (SE 0.009) and the
+two-tower (SE 0.013) clear the floor.
+
+That is a property of the protocol. The 100 negatives are drawn in proportion to
+popularity (`neg_sampling = "popularity"` in `src/config.py`), which removes the
+popularity signal on purpose. With uniform negatives, the same models score:
+
+| Model | NDCG@10, popularity-weighted | NDCG@10, uniform |
+|---|---|---|
+| Random | 0.0450 | 0.0450 |
+| MostPopular | 0.0517 | 0.1553 |
+| SVD | 0.0469 | 0.0967 |
+| NMF | 0.0519 | 0.0535 |
+| Content | 0.0931 | 0.0897 |
+| TwoTower | 0.2361 | 0.2184 |
+
+So popularity does beat SVD and NMF under uniform negatives, and ties them under
+popularity-weighted ones. To reproduce the uniform column, set
+`neg_sampling = "uniform"` and run `make bench`.
 
 That is why the popularity baseline is in the table at all. It is the check that
 stops a recommender project from reporting a real-looking number for a model that
@@ -50,8 +68,9 @@ has learned nothing a `ORDER BY count DESC` could not.
 **The evaluation protocol is the load-bearing part.** Per-user temporal
 leave-one-out: each user's most recent positive, meaning a rating of 4.0 or
 above, is the test item, and the second-most-recent is validation. Each held-out
-positive is ranked against 100 sampled unseen negatives, and every model scores
-the identical candidate set. That is what makes "two-tower beats SVD by 403%" an
+positive is ranked against 100 sampled negatives that are not among the user's
+training positives (films they rated below 4.0, and their validation film, can
+appear), and every model scores the identical candidate set. That is what makes "two-tower beats SVD by 403%" an
 honest statement rather than an artifact of different candidate pools.
 
 **Temporal, not random, splitting.** Holding out a random interaction lets a model
@@ -85,7 +104,7 @@ catalogue.
    |                    |                         |
    v                    v                         v
  src/models/cf.py   src/models/content.py   src/models/two_tower.py
- Surprise SVD+NMF   genre/tag TF-IDF        id tower + content tower
+ Surprise SVD+NMF   genre TF-IDF            id tower + content tower
                     + year, cold-start      triplet OR in-batch InfoNCE
    |                    |                         |
    |                    |                  src/train_two_tower.py
@@ -130,7 +149,7 @@ Individual stages: `make data`, `make features`, `make train`, `make bench`.
 |---|---|---|
 | Data pipeline | `src/data/prepare.py` | Download, core filter, temporal leave-one-out |
 | CF baselines | `src/models/cf.py` | Surprise SVD and NMF |
-| Content model | `src/models/content.py` | Genre and tag TF-IDF plus year; cold-start capable |
+| Content model | `src/models/content.py` | Genre TF-IDF plus year (`tags.csv` is not used); cold-start capable |
 | Two-tower | `src/models/two_tower.py` | Id and content towers, triplet and in-batch InfoNCE |
 | Trainer | `src/train_two_tower.py` | Negative sampling, per-epoch ranking eval, best checkpoint |
 | Eval harness | `src/eval/metrics.py`, `src/eval/runner.py` | NDCG, P, R, MAP at K on shared negatives |
@@ -174,7 +193,7 @@ split and should not be quoted as a general result. Small-catalogue ranking with
 100 sampled negatives is an easier problem than production retrieval, and the gap
 between neural and classical methods typically narrows as the catalogue grows.
 
-**SVD underperforming MostPopular is partly a data-size artifact.** Matrix
+**SVD failing to beat MostPopular is partly a data-size artifact.** Matrix
 factorisation needs interaction density that 65,888 ratings across 1,286 items
 does not provide. The honest reading is that this dataset cannot distinguish good
 CF from bad CF, not that CF is bad.
@@ -193,7 +212,6 @@ implicit-feedback setting onto data that did not have them.
   without the sampled-negative caveat
 - Sequential model, since temporal splitting is already in place and a
   session-aware architecture is the natural next baseline
-- Popularity-debiased sampling of evaluation negatives
 - Report the id-only versus id-plus-content ablation in the main table, since
   `src/ablation.py` computes it and it is the clearest evidence for the hybrid
   design
